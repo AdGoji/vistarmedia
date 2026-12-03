@@ -11,6 +11,7 @@
            java.util.concurrent.Executors))
 
 (def ^:private default-base-url "https://platform-api.vistarmedia.com/api")
+(def ^:private default-reporting-url "https://trafficking.vistarmedia.com")
 (def ^:private session-path "/session")
 
 (defn- decode-json
@@ -66,8 +67,12 @@
 
   Optional parameters:
 
-  - `base-url` - in case you want to override it and use another
-    environment.
+  - `base-url` - base URL of the DSP API, in case you want to
+    override it and use another environment.  Defaults to
+    `https://platform-api.vistarmedia.com/api`.
+  - `reporting-url` - base URL of the DSP Reporting API, which lives
+    on a separate host.  Override it to use another environment (e.g.
+    staging).  Defaults to `https://trafficking.vistarmedia.com`.
   - `http-opts` - overrides for the internal hato HTTP client.  The
     options are merged with the default options map, but
     `:cookie-policy` is always set to `:all` (it's necessary for
@@ -76,7 +81,7 @@
     This might be useful to setup default retry or rate limiter
     policies.  The wrapper should accept a thunk that takes no args and
     returns the full HTTP response, including headers, status code etc."
-  [{::keys [credential http-opts base-url wrap-request]}]
+  [{::keys [credential http-opts base-url reporting-url wrap-request]}]
   (when-not credential
     (throw (IllegalArgumentException/new (format "Missing required key: %s" ::credential))))
   (let [executor (when-not (:executor http-opts)
@@ -88,11 +93,12 @@
                        :cookie-policy   :all}
                       (into (dissoc http-opts :cookie-policy))
                       (cond-> executor (assoc :executor executor))))]
-    {::credential   credential
-     ::http-client  client
-     ::base-url     (or base-url default-base-url)
-     ::wrap-request wrap-request
-     ::executor     executor}))
+    {::credential    credential
+     ::http-client   client
+     ::base-url      (or base-url default-base-url)
+     ::reporting-url (or reporting-url default-reporting-url)
+     ::wrap-request  wrap-request
+     ::executor      executor}))
 
 (defn close-client
   "Close the internal HTTP connection pool and executor.
@@ -105,11 +111,12 @@
     (ExecutorService/.close executor)))
 
 (defn- request
-  [method path params {::keys [http-client base-url wrap-request]}]
-  (let [call (fn request-call
+  [method path url-key params {::keys [http-client wrap-request] :as client}]
+  (let [url  (get client (or url-key ::base-url))
+        call (fn request-call
                []
                (hc/request (cond-> {:method            method
-                                    :url               (str base-url path)
+                                    :url               (str url path)
                                     :http-client       http-client
                                     :content-type      :json
                                     :as                ::json
@@ -125,7 +132,12 @@
       (call))))
 
 (def ops
-  "Map of all supported operations to paths and required HTTP methods."
+  "Map of all supported operations to `[method path]` or
+  `[method path url-key]`.
+
+  `url-key` is the client key holding the base URL the path is
+  appended to: `::base-url` (DSP API) when omitted, `::reporting-url`
+  for the Reporting API operations."
   {::advertisers-list         [:get "/dsp/v1/advertisers"]
    ::advertiser-create        [:post "/dsp/v1/advertisers"]
    ::advertiser-get           [:get "/dsp/v1/advertisers/{id}"]
@@ -152,12 +164,17 @@
    ::venues-list              [:get "/dsp/v1/venues"]
    ::venue-get                [:get "/dsp/v1/venues/{id}"]
    ::venue-types-list         [:get "/dsp/v1/venue_types"]
-   ::venue-type-get           [:get "/dsp/v1/venue_types/{id}"]})
+   ::venue-type-get           [:get "/dsp/v1/venue_types/{id}"]
+   ;; Reporting
+   ::reports-list             [:get "/reports" ::reporting-url]
+   ::report-run               [:post "/report" ::reporting-url]
+   ::report-create-and-save   [:post "/reports" ::reporting-url]
+   ::report-update-and-save   [:put "/reports" ::reporting-url]})
 
 (defn- login
-  [client]
+  [client url-key]
   (let [params {:body (::credential client)}
-        resp   (request :post session-path params client)]
+        resp   (request :post session-path url-key params client)]
     (when (not= 200 (:status resp))
       (throw (ex-info "Authorization failed"
                       {:client :vistarmedia})))))
@@ -184,9 +201,14 @@
 (defn invoke
   "Invoke the `op` operation and return the response body as Clojure map.
 
+  The request is sent to the base URL selected by the operation's
+  `url-key` in [ops]: `::base-url` for DSP API operations,
+  `::reporting-url` for Reporting API operations.
+
   Authentication is handled automatically, if operation itself returns
-  403 error, login operation is called and the requested operation is
-  retried.  If login operation fails, an exception is thrown.
+  403 error, login operation is called on the same host as the
+  operation and the requested operation is retried once.  If login
+  operation fails, an exception is thrown.
 
   `payload` can optionally include `:query-params`, `:body` or named
   path parameters.  If requested operation is a `:get` operation, only
@@ -203,19 +225,19 @@
   it can ignore global `client` rate limiter.  The provided wrapper
   has no effect on login call."
   [client {::keys [op payload wrap-request]}]
-  (if-let [[method path-raw] (get ops op)]
+  (if-let [[method path-raw url-key] (get ops op)]
     (let [cl     (cond-> client
                    wrap-request (assoc ::wrap-request wrap-request))
           path   (normalize-path path-raw payload)
           params (if (= :get method)
                    (select-keys payload [:query-params])
                    (select-keys payload [:body]))
-          resp   (request method path params cl)]
+          resp   (request method path url-key params cl)]
       (if (= 403 (:status resp))
         ;; Use the original client here.  Redefined wrap-request
         ;; should only affect the requested operation.
-        (do (login client)
-            (-> (request method path params cl)
+        (do (login client url-key)
+            (-> (request method path url-key params cl)
                 (check-op-status op)))
         (check-op-status resp op)))
     (throw (ex-info "Unsupported operation"

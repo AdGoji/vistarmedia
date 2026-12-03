@@ -1,7 +1,8 @@
 # VistarMedia API client for Clojure
 
 Clojure client implementation for [VistarMedia DSP
-API](https://developers.vistarmedia.com/apis/dsp/get-started).
+API](https://developers.vistarmedia.com/apis/dsp/get-started),
+including the DSP Reporting API.
 
 ---
 [![Clojars Project](https://img.shields.io/clojars/v/com.adgoji/vistarmedia.svg)](https://clojars.org/com.adgoji/vistarmedia)
@@ -54,6 +55,47 @@ Example:
 
 See also documentation for `vistarmedia/invoke` for additional usage
 information.
+
+### Reporting
+
+The DSP Reporting API is served from a separate host
+(`https://trafficking.vistarmedia.com` by default).  Reporting
+operations are invoked the same way as any other operation, the
+client routes them to the reporting host and handles authentication
+there:
+
+| Operation                               | Request          |
+|-----------------------------------------|------------------|
+| `::vistarmedia/reports-list`            | `GET /reports`   |
+| `::vistarmedia/report-run`              | `POST /report`   |
+| `::vistarmedia/report-create-and-save`  | `POST /reports`  |
+| `::vistarmedia/report-update-and-save`  | `PUT /reports`   |
+
+```clojure
+(vistarmedia/invoke client
+                    {::vistarmedia/op ::vistarmedia/report-run
+                     ::vistarmedia/payload
+                     {:body {:report-type "exchange"
+                             :filters     {:advertiser ["123456"]}
+                             :groups      ["date" "campaign"]
+                             :metrics     ["impressions" "media_cost"]
+                             :local-start "2026-03-22T00:00:00"
+                             :local-end   "2026-03-28T23:59:59"
+                             :timezone    "Europe/Copenhagen"}}})
+```
+
+Body keys are converted to snake_case, but values are sent as is, so
+group and metric names must be given in their API form
+(e.g. `"media_cost"`).
+
+To use another environment, pass `::vistarmedia/reporting-url` (and
+`::vistarmedia/base-url` for the DSP API) to `new-client`:
+
+```clojure
+(vistarmedia/new-client
+ {::vistarmedia/credential    {:email "your@email.com" :password "your-password"}
+  ::vistarmedia/reporting-url "https://staging.vistarmedia.com"})
+```
 
 ## Design decisions
 

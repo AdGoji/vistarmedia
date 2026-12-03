@@ -20,6 +20,17 @@
                           (vistarmedia/new-client {}))))
   (testing "should create an instance without optional parameters"
     (is (map? (vistarmedia/new-client {::vistarmedia/credential test-credential}))))
+  (testing "should use default base URLs"
+    (is (match? {::vistarmedia/base-url      "https://platform-api.vistarmedia.com/api"
+                 ::vistarmedia/reporting-url "https://trafficking.vistarmedia.com"}
+                (vistarmedia/new-client {::vistarmedia/credential test-credential}))))
+  (testing "should allow to override base URLs"
+    (is (match? {::vistarmedia/base-url      "https://base.example.com"
+                 ::vistarmedia/reporting-url "https://reporting.example.com"}
+                (vistarmedia/new-client
+                 {::vistarmedia/credential    test-credential
+                  ::vistarmedia/base-url      "https://base.example.com"
+                  ::vistarmedia/reporting-url "https://reporting.example.com"}))))
   (testing "should never override cookie-policy"
     (let [call-args (atom nil)]
       (with-redefs [hc/build-http-client (fn [args] (reset! call-args args))]
@@ -228,3 +239,91 @@
                                        ::vistarmedia/payload payload})))
         (is (match? [{:body (:body payload)}] @calls))
         (is (every? (comp nil? :query-params) @calls))))))
+
+(deftest reporting-test
+  (testing "should send reporting operations to the default reporting URL"
+    (let [calls    (atom [])
+          response {:status 200 :body {:reports []}}]
+      (with-redefs [hc/request (mock-request calls response)]
+        (is (= {:reports []}
+               (vistarmedia/invoke (test-client)
+                                   {::vistarmedia/op ::vistarmedia/reports-list})))
+        (is (match? [{:method :get
+                      :url    "https://trafficking.vistarmedia.com/reports"}]
+                    @calls)))))
+  (testing "should send reporting operations to a custom reporting URL"
+    (let [calls    (atom [])
+          response {:status 200 :body {:reports []}}]
+      (with-redefs [hc/request (mock-request calls response)]
+        (vistarmedia/invoke (test-client {::vistarmedia/reporting-url "https://reporting.example.com"})
+                            {::vistarmedia/op ::vistarmedia/reports-list})
+        (is (match? [{:url "https://reporting.example.com/reports"}] @calls)))))
+  (testing "should keep DSP operations on the base URL"
+    (let [calls    (atom [])
+          response {:status 200 :body {}}]
+      (with-redefs [hc/request (mock-request calls response)]
+        (vistarmedia/invoke (test-client {::vistarmedia/reporting-url "https://reporting.example.com"})
+                            {::vistarmedia/op ::vistarmedia/advertisers-list})
+        (is (match? [{:url "https://platform-api.vistarmedia.com/api/dsp/v1/advertisers"}]
+                    @calls)))))
+  (testing "should map reporting operations to methods and paths"
+    (doseq [[op method path] [[::vistarmedia/report-run :post "/report"]
+                              [::vistarmedia/report-create-and-save :post "/reports"]
+                              [::vistarmedia/report-update-and-save :put "/reports"]]]
+      (let [calls    (atom [])
+            body     {:report-type "exchange"}
+            response {:status 200 :body {:ok true}}]
+        (with-redefs [hc/request (mock-request calls response)]
+          (is (= {:ok true}
+                 (vistarmedia/invoke (test-client)
+                                     {::vistarmedia/op      op
+                                      ::vistarmedia/payload {:body         body
+                                                             :query-params {:page 1}}})))
+          (is (match? [{:method method
+                        :url    (str "https://trafficking.vistarmedia.com" path)
+                        :body   body}]
+                      @calls))
+          (is (every? (comp nil? :query-params) @calls))))))
+  (testing "should pass query-params when listing reports"
+    (let [calls    (atom [])
+          response {:status 200 :body {:reports []}}]
+      (with-redefs [hc/request (mock-request calls response)]
+        (vistarmedia/invoke (test-client)
+                            {::vistarmedia/op      ::vistarmedia/reports-list
+                             ::vistarmedia/payload {:query-params {:page 1}}})
+        (is (match? [{:query-params {:page 1}}] @calls))
+        (is (every? (comp nil? :body) @calls)))))
+  (testing "should re-login on the reporting host on 403 and retry once"
+    (let [calls (atom [])]
+      (with-redefs [hc/request (mock-responses calls [{:status 403 :body {}}              ; op
+                                                      {:status 200 :body {}}              ; login
+                                                      {:status 200 :body {:reports []}}])] ; retry
+        (is (= {:reports []}
+               (vistarmedia/invoke (test-client)
+                                   {::vistarmedia/op ::vistarmedia/reports-list})))
+        (is (match? [{:method :get :url "https://trafficking.vistarmedia.com/reports"}
+                     {:method :post
+                      :url    "https://trafficking.vistarmedia.com/session"
+                      :body   test-credential}
+                     {:method :get :url "https://trafficking.vistarmedia.com/reports"}]
+                    @calls)))))
+  (testing "should fail if reporting login fails"
+    (let [calls (atom [])]
+      (with-redefs [hc/request (mock-request calls {:status 403 :body {}})]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                              #"Authorization failed"
+                              (vistarmedia/invoke (test-client)
+                                                  {::vistarmedia/op ::vistarmedia/reports-list})))
+        (is (match? [{:url "https://trafficking.vistarmedia.com/reports"}
+                     {:url "https://trafficking.vistarmedia.com/session"}]
+                    @calls)))))
+  (testing "should throw on failed reporting operation"
+    (let [calls (atom [])]
+      (with-redefs [hc/request (mock-request calls {:status 400 :body {:message "bad"}})]
+        (is (thrown-match? clojure.lang.ExceptionInfo
+                           {:status 400
+                            :op     ::vistarmedia/report-run
+                            :error  {:message "bad"}}
+                           (vistarmedia/invoke (test-client)
+                                               {::vistarmedia/op      ::vistarmedia/report-run
+                                                ::vistarmedia/payload {:body {}}})))))))
