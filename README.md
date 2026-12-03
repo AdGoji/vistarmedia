@@ -10,7 +10,7 @@ API](https://developers.vistarmedia.com/apis/dsp/get-started).
 ## Requirements
 
 - Java 25+
-- Clojure 1.13+
+- Clojure 1.12.8+
 
 ## Quick start
 
