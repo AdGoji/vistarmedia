@@ -16,7 +16,7 @@
   (testing "should throw if no credential"
     (is (thrown-with-msg? IllegalArgumentException
                           #"Missing required key: :com.adgoji.vistarmedia/credential"
-                          #_:clj-kondo/ignore
+                          ;; #_:clj-kondo/ignore
                           (vistarmedia/new-client {}))))
   (testing "should create an instance without optional parameters"
     (is (map? (vistarmedia/new-client {::vistarmedia/credential test-credential}))))

@@ -76,8 +76,9 @@
     This might be useful to setup default retry or rate limiter
     policies.  The wrapper should accept a thunk that takes no args and
     returns the full HTTP response, including headers, status code etc."
-  [{::keys! [credential]
-    ::keys  [http-opts base-url wrap-request]}]
+  [{::keys [credential http-opts base-url wrap-request]}]
+  (when-not credential
+    (throw (IllegalArgumentException/new (format "Missing required key: %s" ::credential))))
   (let [executor (when-not (:executor http-opts)
                    (Executors/newVirtualThreadPerTaskExecutor))
         client   (hc/build-http-client
