@@ -97,6 +97,48 @@ To use another environment, pass `::vistarmedia/reporting-url` (and
   ::vistarmedia/reporting-url "https://staging.vistarmedia.com"})
 ```
 
+### Wrapping requests
+
+`new-client` and `invoke` accept an optional
+`::vistarmedia/wrap-request` function.  It receives a no-arg `thunk`
+that performs the HTTP call and returns the full hato response map
+(status, headers, decoded body), before any status checks.  The
+thunk's metadata describes the request:
+
+|Key                    |Value                                                    |
+|-----------------------|---------------------------------------------------------|
+|`::vistarmedia/op`     |operation keyword, or `::vistarmedia/login`              |
+|`::vistarmedia/method` |`:get`, `:post`, `:put`, `:patch`                        |
+|`::vistarmedia/path`   |path with parameters filled in                           |
+|`::vistarmedia/url-key`|`::vistarmedia/base-url` or `::vistarmedia/reporting-url`|
+
+The metadata never includes the payload or credentials.
+
+Example: retry server errors, but only for idempotent `GET` requests:
+
+```clojure
+(defn retry-get-5xx
+  [thunk]
+  (let [{::vistarmedia/keys [method]} (meta thunk)]
+    (loop [attempt 1]
+      (let [resp (thunk)]
+        (if (and (= :get method)
+                 (<= 500 (:status resp))
+                 (< attempt 3))
+          (do (Thread/sleep (* 500 attempt))
+              (recur (inc attempt)))
+          resp)))))
+
+(def client
+  (vistarmedia/new-client
+   {::vistarmedia/credential   {:email "your@email.com" :password "your-password"}
+    ::vistarmedia/wrap-request retry-get-5xx}))
+```
+
+The client's wrapper also wraps login calls (`::vistarmedia/op` is
+`::vistarmedia/login`).  A wrapper passed to `invoke` replaces the
+client's one for that operation only and never wraps login.
+
 ## Design decisions
 
 The library is very minimal and basically a small wrapper on top of
@@ -106,9 +148,8 @@ hato HTTP client.  The following features are out of scope:
 - pagination - paginated endpoints include `total-size` key, which can
   be used to calculate total list of pages to provide proper `page`
   query parameter.
-- resilience - the `new-client` and `invoke` functions accept an
-  optional `wrap-request` function, which can be used to wrap requests
-  into resilience-providing functions.
+- resilience - retries and rate limiting are left to the caller via
+  the `wrap-request` option, see [Wrapping requests](#wrapping-requests).
 
 ## License
 

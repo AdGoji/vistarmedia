@@ -181,7 +181,49 @@
                                {::vistarmedia/op           ::vistarmedia/advertiser-get
                                 ::vistarmedia/payload      {:id "1"}
                                 ::vistarmedia/wrap-request (fn [thunk] (reset! seen (thunk)))})))
-        (is (= 404 (:status @seen)))))))
+        (is (= 404 (:status @seen))))))
+  (testing "context should be placed into thunk's metadata"
+    (let [seen (atom nil)]
+      (with-redefs [hc/request (mock-responses (atom [])
+                                               [{:status 200 :body {:ok true}}])]
+        (is (= {:ok true}
+               (vistarmedia/invoke
+                (test-client {::vistarmedia/wrap-request
+                              (fn [thunk]
+                                (reset! seen (meta thunk))
+                                (thunk))})
+                {::vistarmedia/op ::vistarmedia/advertisers-list})))
+        (is (= {::vistarmedia/op      ::vistarmedia/advertisers-list
+                ::vistarmedia/method  :get
+                ::vistarmedia/path    "/dsp/v1/advertisers"
+                ::vistarmedia/url-key ::vistarmedia/base-url}
+               @seen)))))
+  (testing "login context should not have any sensitive data"
+    (let [seen (atom [])]
+      (with-redefs [hc/request (mock-responses (atom [])
+                                               [{:status 403 :body {}}   ; op
+                                                {:status 200 :body {}}   ; login
+                                                {:status 200 :body {:ok true}}])]
+        (is (= {:ok true}
+               (vistarmedia/invoke
+                (test-client {::vistarmedia/wrap-request
+                              (fn [thunk]
+                                (swap! seen conj (meta thunk))
+                                (thunk))})
+                {::vistarmedia/op ::vistarmedia/advertisers-list})))
+        (is (= [{::vistarmedia/op      ::vistarmedia/advertisers-list
+                 ::vistarmedia/method  :get
+                 ::vistarmedia/path    "/dsp/v1/advertisers"
+                 ::vistarmedia/url-key ::vistarmedia/base-url}
+                {::vistarmedia/op      ::vistarmedia/login
+                 ::vistarmedia/method  :post
+                 ::vistarmedia/path    "/session"
+                 ::vistarmedia/url-key ::vistarmedia/base-url}
+                {::vistarmedia/op      ::vistarmedia/advertisers-list
+                 ::vistarmedia/method  :get
+                 ::vistarmedia/path    "/dsp/v1/advertisers"
+                 ::vistarmedia/url-key ::vistarmedia/base-url}]
+               @seen))))))
 
 (deftest invoke-test
   (testing "should throw on unknown operation"
