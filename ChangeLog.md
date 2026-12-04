@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/AdGoji/vistarmedia/compare/v0.2.0...v0.3.0) (2026-12-04)
+
+
+### Features
+
+* expose request context to wrap-request via thunk metadata ([ffe59c8](https://github.com/AdGoji/vistarmedia/commit/ffe59c8af8a3a9765747e86e40591c5f80f5dbdf)), closes [#9](https://github.com/AdGoji/vistarmedia/issues/9)
+
 ## [0.2.0](https://github.com/AdGoji/vistarmedia/compare/v0.1.0...v0.2.0) (2026-12-03)
 
 
