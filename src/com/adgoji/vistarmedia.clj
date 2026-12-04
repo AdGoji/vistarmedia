@@ -77,10 +77,26 @@
     options are merged with the default options map, but
     `:cookie-policy` is always set to `:all` (it's necessary for
     authentication to work).
-  - `wrap-request` allows to provide a wrapper for a request call.
-    This might be useful to setup default retry or rate limiter
-    policies.  The wrapper should accept a thunk that takes no args and
-    returns the full HTTP response, including headers, status code etc."
+  - `wrap-request` - a function `(fn [thunk] ...)` that wraps every
+    HTTP call made by the client, including login calls.  Useful to
+    set up retry or rate limiter policies.  `thunk` takes no args and
+    returns the full hato response map (status, headers, decoded
+    body).  Status checks happen after the wrapper returns, so the
+    wrapper also sees error responses.
+
+    The thunk's metadata describes the request:
+
+    - `::op` - the operation keyword from [ops], or `::login` for the
+      authentication call;
+    - `::method` - HTTP method keyword, e.g. `:get`;
+    - `::path` - request path with path parameters substituted, e.g.
+      `/dsp/v1/advertisers/123`;
+    - `::url-key` - client key of the base URL the path is appended
+      to: `::base-url` or `::reporting-url`.
+
+    The metadata never includes the request payload or credentials.
+    Read it from the thunk the wrapper receives: wrapping the thunk in
+    another fn (e.g. when composing wrappers) drops it."
   [{::keys [credential http-opts base-url reporting-url wrap-request]}]
   (when-not credential
     (throw (IllegalArgumentException/new (format "Missing required key: %s" ::credential))))
@@ -111,22 +127,29 @@
     (ExecutorService/.close executor)))
 
 (defn- request
-  [method path url-key params {::keys [http-client wrap-request] :as client}]
-  (let [url  (get client (or url-key ::base-url))
-        call (fn request-call
-               []
-               (hc/request (cond-> {:method            method
-                                    :url               (str url path)
-                                    :http-client       http-client
-                                    :content-type      :json
-                                    :as                ::json
-                                    :coerce            :always
-                                    :middleware        default-middleware
-                                    :throw-exceptions? false}
-                             (:body params)
-                             (assoc :body (:body params))
-                             (:query-params params)
-                             (assoc :query-params (:query-params params)))))]
+  [{::keys [http-client wrap-request] :as client}
+   {::keys [method path url-key params] :as req}]
+  (let [url-key* (or url-key ::base-url)
+        url      (get client url-key*)
+        ctx      (-> req
+                     (dissoc ::params)
+                     (assoc ::url-key url-key*))
+        call     (with-meta
+                   (fn request-call
+                     []
+                     (hc/request (cond-> {:method            method
+                                          :url               (str url path)
+                                          :http-client       http-client
+                                          :content-type      :json
+                                          :as                ::json
+                                          :coerce            :always
+                                          :middleware        default-middleware
+                                          :throw-exceptions? false}
+                                   (:body params)
+                                   (assoc :body (:body params))
+                                   (:query-params params)
+                                   (assoc :query-params (:query-params params)))))
+                   ctx)]
     (if wrap-request
       (wrap-request call)
       (call))))
@@ -173,8 +196,12 @@
 
 (defn- login
   [client url-key]
-  (let [params {:body (::credential client)}
-        resp   (request :post session-path url-key params client)]
+  (let [resp (request client
+                      {::op      ::login
+                       ::method  :post
+                       ::path    session-path
+                       ::url-key url-key
+                       ::params  {:body (::credential client)}})]
     (when (not= 200 (:status resp))
       (throw (ex-info "Authorization failed"
                       {:client :vistarmedia})))))
@@ -219,11 +246,14 @@
   with a valid advertiser ID.  Inspect the [ops] map to figure out
   operation's method and presence of named path parameters.
 
-  Optionally a wrapper can be provided for the requested operation, it
-  will temporary override the global wrapper stored in the `client`.
-  This should be used carefully, especially with rate limiters since
-  it can ignore global `client` rate limiter.  The provided wrapper
-  has no effect on login call."
+  Optionally `wrap-request` can be provided for the requested
+  operation, it temporarily overrides the client's wrapper (see
+  [new-client]) and receives the same thunk with request metadata.
+  This should be used carefully, especially with rate limiters, since
+  it bypasses the client's wrapper.  The provided wrapper has no
+  effect on the login call, which always goes through the client's
+  wrapper.  After a re-login the operation is sent again as a new
+  wrapper call with the same metadata."
   [client {::keys [op payload wrap-request]}]
   (if-let [[method path-raw url-key] (get ops op)]
     (let [cl     (cond-> client
@@ -232,12 +262,17 @@
           params (if (= :get method)
                    (select-keys payload [:query-params])
                    (select-keys payload [:body]))
-          resp   (request method path url-key params cl)]
+          req    {::op      op
+                  ::method  method
+                  ::path    path
+                  ::url-key url-key
+                  ::params  params}
+          resp   (request cl req)]
       (if (= 403 (:status resp))
         ;; Use the original client here.  Redefined wrap-request
         ;; should only affect the requested operation.
         (do (login client url-key)
-            (-> (request method path url-key params cl)
+            (-> (request cl req)
                 (check-op-status op)))
         (check-op-status resp op)))
     (throw (ex-info "Unsupported operation"
