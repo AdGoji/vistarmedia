@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/AdGoji/vistarmedia/compare/v0.3.0...v0.4.0) (2026-12-04)
+
+
+### Features
+
+* pass caller options to the request wrapper via ::wrap-opts ([c7247cd](https://github.com/AdGoji/vistarmedia/commit/c7247cd717fb72369b7d9e1278255a4882a2323b)), closes [#12](https://github.com/AdGoji/vistarmedia/issues/12)
+
 ## [0.3.0](https://github.com/AdGoji/vistarmedia/compare/v0.2.0...v0.3.0) (2026-12-04)
 
 
