@@ -198,6 +198,24 @@
                 ::vistarmedia/path    "/dsp/v1/advertisers"
                 ::vistarmedia/url-key ::vistarmedia/base-url}
                @seen)))))
+  (testing "should pass wrap-opts"
+    (let [seen (atom nil)]
+      (with-redefs [hc/request (mock-responses (atom [])
+                                               [{:status 200 :body {:ok true}}])]
+        (is (= {:ok true}
+               (vistarmedia/invoke
+                (test-client {::vistarmedia/wrap-request
+                              (fn [thunk]
+                                (reset! seen (meta thunk))
+                                (thunk))})
+                {::vistarmedia/op        ::vistarmedia/advertisers-list
+                 ::vistarmedia/wrap-opts {:profile :http}})))
+        (is (= {::vistarmedia/op        ::vistarmedia/advertisers-list
+                ::vistarmedia/method    :get
+                ::vistarmedia/path      "/dsp/v1/advertisers"
+                ::vistarmedia/url-key   ::vistarmedia/base-url
+                ::vistarmedia/wrap-opts {:profile :http}}
+               @seen)))))
   (testing "login context should not have any sensitive data"
     (let [seen (atom [])]
       (with-redefs [hc/request (mock-responses (atom [])
@@ -223,6 +241,36 @@
                  ::vistarmedia/method  :get
                  ::vistarmedia/path    "/dsp/v1/advertisers"
                  ::vistarmedia/url-key ::vistarmedia/base-url}]
+               @seen)))))
+  (testing "wrap-opts should be kept on re-login"
+    (let [seen (atom [])]
+      (with-redefs [hc/request (mock-responses (atom [])
+                                               [{:status 403 :body {}}   ; op
+                                                {:status 200 :body {}}   ; login
+                                                {:status 200 :body {:ok true}}])]
+        (is (= {:ok true}
+               (vistarmedia/invoke
+                (test-client {::vistarmedia/wrap-request
+                              (fn [thunk]
+                                (swap! seen conj (meta thunk))
+                                (thunk))})
+                {::vistarmedia/op        ::vistarmedia/advertisers-list
+                 ::vistarmedia/wrap-opts {:profile :http}})))
+        (is (= [{::vistarmedia/op        ::vistarmedia/advertisers-list
+                 ::vistarmedia/method    :get
+                 ::vistarmedia/path      "/dsp/v1/advertisers"
+                 ::vistarmedia/url-key   ::vistarmedia/base-url
+                 ::vistarmedia/wrap-opts {:profile :http}}
+                {::vistarmedia/op        ::vistarmedia/login
+                 ::vistarmedia/method    :post
+                 ::vistarmedia/path      "/session"
+                 ::vistarmedia/url-key   ::vistarmedia/base-url
+                 ::vistarmedia/wrap-opts {:profile :http}}
+                {::vistarmedia/op        ::vistarmedia/advertisers-list
+                 ::vistarmedia/method    :get
+                 ::vistarmedia/path      "/dsp/v1/advertisers"
+                 ::vistarmedia/url-key   ::vistarmedia/base-url
+                 ::vistarmedia/wrap-opts {:profile :http}}]
                @seen))))))
 
 (deftest invoke-test

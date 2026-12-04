@@ -92,7 +92,10 @@
     - `::path` - request path with path parameters substituted, e.g.
       `/dsp/v1/advertisers/123`;
     - `::url-key` - client key of the base URL the path is appended
-      to: `::base-url` or `::reporting-url`.
+      to: `::base-url` or `::reporting-url`;
+    - `::wrap-opts` - the `::wrap-opts` value passed to [invoke], as
+      given; also set on the re-login that the call triggers.  The
+      library never reads it.  Absent when not provided.
 
     The metadata never includes the request payload or credentials.
     Read it from the thunk the wrapper receives: wrapping the thunk in
@@ -195,13 +198,15 @@
    ::report-update-and-save   [:put "/reports" ::reporting-url]})
 
 (defn- login
-  [client url-key]
+  [client url-key wrap-opts]
   (let [resp (request client
-                      {::op      ::login
-                       ::method  :post
-                       ::path    session-path
-                       ::url-key url-key
-                       ::params  {:body (::credential client)}})]
+                      (cond-> {::op      ::login
+                               ::method  :post
+                               ::path    session-path
+                               ::url-key url-key
+                               ::params  {:body (::credential client)}}
+                        (some? wrap-opts)
+                        (assoc ::wrap-opts wrap-opts)))]
     (when (not= 200 (:status resp))
       (throw (ex-info "Authorization failed"
                       {:client :vistarmedia})))))
@@ -246,15 +251,22 @@
   with a valid advertiser ID.  Inspect the [ops] map to figure out
   operation's method and presence of named path parameters.
 
-  Optionally `wrap-request` can be provided for the requested
-  operation, it temporarily overrides the client's wrapper (see
-  [new-client]) and receives the same thunk with request metadata.
-  This should be used carefully, especially with rate limiters, since
-  it bypasses the client's wrapper.  The provided wrapper has no
-  effect on the login call, which always goes through the client's
-  wrapper.  After a re-login the operation is sent again as a new
-  wrapper call with the same metadata."
-  [client {::keys [op payload wrap-request]}]
+  Optionally `wrap-opts` can be provided: any value, passed unchanged
+  to the client's wrapper in the thunk's metadata under `::wrap-opts`
+  (see [new-client]), both for the operation and for the re-login it
+  may trigger.  The library never reads it.  Use it to tell the
+  wrapper about the call site, e.g. whether to wait for a rate limit
+  permit or fail fast.  After a re-login the operation is sent again
+  as a new wrapper call with the same metadata.
+
+  DEPRECATED: the per-call `wrap-request` override.  Pass `wrap-opts`
+  and branch on it in the client's wrapper instead.  Until it is
+  removed, `wrap-request` replaces the client's wrapper for the
+  requested operation only and receives the same thunk with request
+  metadata.  It bypasses the client's wrapper (and any rate limiter
+  in it) and has no effect on the login call, which always goes
+  through the client's wrapper."
+  [client {::keys [op payload wrap-request wrap-opts]}]
   (if-let [[method path-raw url-key] (get ops op)]
     (let [cl     (cond-> client
                    wrap-request (assoc ::wrap-request wrap-request))
@@ -262,16 +274,18 @@
           params (if (= :get method)
                    (select-keys payload [:query-params])
                    (select-keys payload [:body]))
-          req    {::op      op
-                  ::method  method
-                  ::path    path
-                  ::url-key url-key
-                  ::params  params}
+          req    (cond-> {::op      op
+                          ::method  method
+                          ::path    path
+                          ::url-key url-key
+                          ::params  params}
+                   (some? wrap-opts)
+                   (assoc ::wrap-opts wrap-opts))
           resp   (request cl req)]
       (if (= 403 (:status resp))
         ;; Use the original client here.  Redefined wrap-request
         ;; should only affect the requested operation.
-        (do (login client url-key)
+        (do (login client url-key wrap-opts)
             (-> (request cl req)
                 (check-op-status op)))
         (check-op-status resp op)))
