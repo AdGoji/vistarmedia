@@ -99,18 +99,19 @@ To use another environment, pass `::vistarmedia/reporting-url` (and
 
 ### Wrapping requests
 
-`new-client` and `invoke` accept an optional
-`::vistarmedia/wrap-request` function.  It receives a no-arg `thunk`
-that performs the HTTP call and returns the full hato response map
-(status, headers, decoded body), before any status checks.  The
-thunk's metadata describes the request:
+`new-client` accepts an optional `::vistarmedia/wrap-request`
+function.  It receives a no-arg `thunk` that performs the HTTP call
+and returns the full hato response map (status, headers, decoded
+body), before any status checks.  The thunk's metadata describes the
+request:
 
-|Key                    |Value                                                    |
-|-----------------------|---------------------------------------------------------|
-|`::vistarmedia/op`     |operation keyword, or `::vistarmedia/login`              |
-|`::vistarmedia/method` |`:get`, `:post`, `:put`, `:patch`                        |
-|`::vistarmedia/path`   |path with parameters filled in                           |
-|`::vistarmedia/url-key`|`::vistarmedia/base-url` or `::vistarmedia/reporting-url`|
+|Key                      |Value                                                    |
+|-------------------------|---------------------------------------------------------|
+|`::vistarmedia/op`       |operation keyword, or `::vistarmedia/login`              |
+|`::vistarmedia/method`   |`:get`, `:post`, `:put`, `:patch`                        |
+|`::vistarmedia/path`     |path with parameters filled in                           |
+|`::vistarmedia/url-key`  |`::vistarmedia/base-url` or `::vistarmedia/reporting-url`|
+|`::vistarmedia/wrap-opts`|value passed to `invoke`, if any (see below)             |
 
 The metadata never includes the payload or credentials.
 
@@ -136,8 +137,39 @@ Example: retry server errors, but only for idempotent `GET` requests:
 ```
 
 The client's wrapper also wraps login calls (`::vistarmedia/op` is
-`::vistarmedia/login`).  A wrapper passed to `invoke` replaces the
-client's one for that operation only and never wraps login.
+`::vistarmedia/login`).
+
+#### Per-call options
+
+`invoke` accepts an optional `::vistarmedia/wrap-opts` value.  The
+library never reads it: it is added unchanged to the thunk's metadata
+for the operation and for the re-login a 403 may trigger, and is
+absent when not provided.  Use it to let one client-wide wrapper treat
+calls differently, e.g. fail fast when serving an HTTP request but
+wait for a permit in a background job:
+
+```clojure
+(def permits (java.util.concurrent.Semaphore. 5))
+
+(defn limit-concurrency
+  [thunk]
+  (let [{::vistarmedia/keys [op wrap-opts]} (meta thunk)
+        wait-ms (if (= :http (:profile wrap-opts)) 0 30000)]
+    (if (.tryAcquire permits wait-ms java.util.concurrent.TimeUnit/MILLISECONDS)
+      (try (thunk)
+           (finally (.release permits)))
+      (throw (ex-info "No permit available" {:op op})))))
+
+(vistarmedia/invoke client
+                    {::vistarmedia/op        ::vistarmedia/advertiser-create
+                     ::vistarmedia/payload   {:body {:name "adgoji"}}
+                     ::vistarmedia/wrap-opts {:profile :http}})
+```
+
+**Deprecated:** passing `::vistarmedia/wrap-request` to `invoke`.  It
+replaces the client's wrapper for that operation only (bypassing any
+rate limiter in it) and never wraps login.  Use
+`::vistarmedia/wrap-opts` instead.
 
 ## Design decisions
 
